@@ -1,0 +1,52 @@
+name: symphony-teams
+x-worker: &worker
+  build: .
+  image: symphony-teams:pilot
+  restart: unless-stopped
+  cap_drop: [ALL]
+  security_opt: ["no-new-privileges:true"]
+  cpus: 2
+  mem_limit: 4g
+  pids_limit: 400
+  tmpfs:
+    - /run/codex:uid=1000,gid=1000,mode=0700,size=192m
+  healthcheck:
+    test: ["CMD", "bash", "/bridge/health.sh"]
+    interval: 60s
+    timeout: 20s
+    start_period: 45s
+    retries: 3
+  logging:
+    options:
+      max-size: 10m
+      max-file: "3"
+services:
+  live:
+    <<: *worker
+    container_name: symphony-de-001
+    hostname: symphony-de-001
+    environment:
+      EMPLOYEE: de-001
+      ROLE: live
+      ACCOUNT: dev-codex-gpt63astra-medium-01
+    networks: [live]
+    volumes:
+      - ${SYMPHONY_DIR:?}/state/de-001:/home/node
+      - ${SYMPHONY_DIR:?}/assets/symphony-nightly-linux_x86_64:/usr/local/bin/symphony:ro
+      - ${CODEX_BIN:?}:/opt/codex:ro
+  shadow:
+    <<: *worker
+    container_name: symphony-de-002
+    hostname: symphony-de-002
+    environment:
+      EMPLOYEE: de-002
+      ROLE: shadow
+      ACCOUNT: shadow-codex-gpt63astra-medium-01
+    networks: [shadow]
+    volumes:
+      - ${SYMPHONY_DIR:?}/state/de-002:/home/node
+      - ${SYMPHONY_DIR:?}/assets/symphony-nightly-linux_x86_64:/usr/local/bin/symphony:ro
+      - ${CODEX_BIN:?}:/opt/codex:ro
+networks:
+  live: {}
+  shadow: {}
