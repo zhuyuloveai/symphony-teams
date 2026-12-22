@@ -5,6 +5,7 @@ import os
 import re
 import subprocess
 import time
+import uuid
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
@@ -12,6 +13,24 @@ BASE = Path.home() / "jobs"
 ROLE = os.environ["ROLE"]
 if ROLE not in ("live", "shadow"):
     raise ValueError("invalid employee mode")
+
+
+def save(path, obj):
+    temp = path.with_name("." + uuid.uuid4().hex)
+    with temp.open("x") as f:
+        json.dump(obj, f, ensure_ascii=False)
+        f.flush()
+        os.fsync(f.fileno())
+    temp.replace(path)
+    fd = os.open(path.parent, os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+class MissingReceipt(RuntimeError):
+    pass
 
 
 def cli(*args):
@@ -22,11 +41,18 @@ def cli(*args):
         text=True,
         timeout=25,
     )
-    if r.returncode:
+    if r.stdout.strip():
+        response = json.loads(r.stdout)
+        code = (response.get("error") or {}).get("code")
+        if code == "not-found" and "operation.get" in args:
+            raise MissingReceipt("not committed")
+        if code == "permission-denied":
+            save(Path.home() / "permission-blocked", {"action": args[0]})
+            raise PermissionError("Teams permission denied")
+    if r.returncode or not r.stdout.strip():
         raise RuntimeError(
             f"Teams CLI rejected {args[0]} {args[1]} (exit {r.returncode})"
         )
-    response = json.loads(r.stdout)
     if response["status"] != "ok":
         raise RuntimeError(response["status"])
     return response["value"]
@@ -68,6 +94,20 @@ def context(job, states):
         or t["flowRevision"] != job["flowRevision"]
         or t["title"] != job["title"]
         or c["requirement"]["goal"] != job["goal"]
+        or c["requirement"].get("scope", "") != job.get("scopeText", "")
+        or (
+            job.get("automatic")
+            and any(
+                c["work"].get(k)
+                for k in (
+                    "materials",
+                    "sourceLinks",
+                    "upstreamMaterials",
+                    "upstreamResults",
+                    "recentProgress",
+                )
+            )
+        )
         or c["requirement"]["completionCriteria"] != job["criteria"]
     ):
         raise RuntimeError("assignment or input changed")
@@ -86,7 +126,45 @@ def write(job, action, fields, expected=None):
         data["expected"] = expected
     payload = json.dumps(data, ensure_ascii=False, sort_keys=True)
     key = hashlib.sha256((job["id"] + action + payload).encode()).hexdigest()
-    return cli(
+    folder = BASE / job["id"]
+    receipt = folder / (action + ".receipt")
+    intent = folder / (action + ".intent")
+    if receipt.exists():
+        return json.loads(receipt.read_text())
+    if intent.exists():
+        saved = json.loads(intent.read_text())
+        key, payload = saved["key"], saved["payload"]
+        if json.loads(payload)["input"] != fields:
+            raise RuntimeError("different payload on replay")
+        try:
+            previous = cli(
+                "collaboration",
+                "task",
+                "read",
+                "--kind",
+                "operation.get",
+                "--project",
+                job["scope"]["projectId"],
+                "--input",
+                json.dumps({"input": {"operationId": key}}),
+            )
+        except MissingReceipt:
+            previous = None
+        if previous is not None:
+            if (
+                previous.get("state") != "committed"
+                or previous.get("operationId") != key
+            ):
+                raise RuntimeError("invalid receipt")
+            save(receipt, previous)
+            return previous
+        if saved["attempts"] >= 3:
+            raise RuntimeError("write retries exhausted")
+    else:
+        saved = {"key": key, "payload": payload, "attempts": 0}
+    saved["attempts"] += 1
+    save(intent, saved)
+    result = cli(
         "collaboration",
         "task",
         "write",
@@ -97,6 +175,10 @@ def write(job, action, fields, expected=None):
         "--input",
         payload,
     )
+    if result["state"] != "committed":
+        raise RuntimeError("uncommitted write")
+    save(receipt, result)
+    return result
 
 
 def revision(c):
@@ -108,9 +190,15 @@ def revision(c):
 
 
 def begin(job):
+    if (Path.home() / "permission-blocked").exists() or (
+        Path.home() / "auth-blocked"
+    ).exists():
+        raise PermissionError("worker suspended")
     identity()
     if ROLE == "live":
-        c = context(job, ["pending"])
+        folder = BASE / job["id"]
+        resumed = (folder / "node.start.intent").exists()
+        c = context(job, ["pending", "in-progress"] if resumed else ["pending"])
         write(job, "node.start", {}, revision(c))
 
 
@@ -130,10 +218,16 @@ def issue(folder):
     elif (folder / "claimed").exists():
         state = (
             "In Progress"
-            if time.time() - (folder / "claimed").stat().st_mtime < 630
+            if time.time() - (folder / "claimed").stat().st_mtime < 3700
             else "Cancelled"
         )
-    elif not (Path(os.environ["CODEX_HOME"]) / "auth.json").is_file():
+    elif (
+        (Path.home() / "auth-blocked").exists()
+        or (Path.home() / "permission-blocked").exists()
+        or not (Path(os.environ["CODEX_HOME"]) / "auth.json").is_file()
+        or not (Path.home() / "online").exists()
+        or time.time() - (Path.home() / "online").stat().st_mtime > 180
+    ):
         return None
     else:
         state = "Todo"

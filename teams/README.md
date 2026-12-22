@@ -1,52 +1,52 @@
-# Teams 数字员工试点
+# Teams 数字员工
 
-本目录在官方 Symphony 二进制之外接入 iCode Teams。上游主分支保持原文件结构，升级时从 upstream 合并后重新验证。试点只处理显式选定的、单节点的文字调研任务，两个 Codex 会话各运行一轮。没有通用代码写权限、项目全量扫描、自动审批、生产发布或自动扩大配额。
+适配器运行在官方 Symphony 二进制之外。两套容器各有独立的 Teams 登录、设备、Codex 授权目录和作业目录。上游升级时合并 upstream 分支，核对二进制校验和，重新验收本目录即可。
 
-## 调用边界
+## 在 Teams 派单
 
-- 正式账号负责 Teams 工作节点。影子账号无需团队成员权限。两个容器分别保存 Teams 安装、设备、登录态、工作区和成果，不共享宿主机的 Teams 配置。每个容器并发为 1。
-- dispatch.py 用正式账号读取一个待开始节点，把相同的目标、验收条件和证据分发给两个实例。影子包省略项目和节点定位信息。排除已有上下游成果、历史进展、额外材料和外部来源的任务。材料由操作人筛选，不得包含凭据。
-- 每个容器的本地适配器只处理 Symphony 自带 Linear 客户端的两个只读查询，端点是容器自身的回环地址。无需 Linear 账号。工作流只携带作业标识，runner 在 Codex 协议层注入原始 UTF-8 快照，以免模板渲染破坏中文。
-- 正式执行器领取时再校验账号、轮次、归属和需求版本，调用 Teams 开工。影子只核对本机账号。Codex CLI 使用 gpt-6.3-astra 和 medium，限制为只读、无 shell、无 Web 搜索、无动态工具。调度器和 CLI 仍需访问服务端和模型网络。
-- 结束时用原生完成事件、实际返回模型和最终答复判定成功。输出存放在各自 HOME 的 jobs 目录，独立于 Symphony 可清理的工作区。等待验收时作业已对调度器关闭。上传前由操作者审核并指定正式答复摘要。影子通道无回写入口。限制针对受管程序；普通成员的服务端权限仍由 Teams 决定。
+- 正式任务使用通用任务模板，填写目标和验收条件，将待开始的工作节点指派给正式员工。仅设置任务归属人不会触发执行。支持源码只读分析、技术调研与问题定位。不要分配需要写代码、发布、外部资源、人工审批或额外材料的任务。
+- 在人类开工前给同类任务加 `AI影子` 标签。正式容器发现进行中的人工节点后，向影子容器发送脱离项目定位信息的需求快照。已存在成果、进展、外部来源或附件的任务跳过。影子容器只读挂载队列，不加入项目、不写回 Teams。标签只应加在已获准用于比较的任务上。两次轮询之间就完成的任务可能不会被采样。
+- 在指派正式员工之前加上 `AI双跑`，两位员工会独立处理同一份输入，只有正式员工申请验收。正式执行与影子执行相互独立，其中一方遇到配额限制不会阻塞另一方。
+- 两名员工各并发 1，每个新加坡自然日最多接收 5 个新作业。每隔约 30 秒分页拉取。只响应已就绪且分配到本人的可开工动作。正式执行时再核验身份、归属、任务和流程版本、轮次及正文。已开始的自动作业从本地记录恢复，其他人的进行中节点不会被接管。
+- 默认运行 Codex CLI、gpt-6.3-astra、medium。关闭 shell、插件和网络搜索，只提供只读源码搜索与分段阅读工具，每次执行最多 40 次工具调用。模型服务和 Teams 客户端仍需联网。代码来自部署时固定的 Git 快照，工作区未提交文件和 Git 配置不进入容器。
+- 运行预算从首次开工算起 60 分钟，运行失败最多重试两次。重启中断的调用会重新计算，可能重复消耗推理额度。完成事件、模型、非空答复和实际读取记录通过检查后，自动提交文字成果并请求负责人验收。标记需人工处理的答复暂停。程序不自动批准、合并或发布。普通成员的服务端权限仍由 Teams 决定。
 
 ## 主机部署
 
-固定基线为上游 be10a1b79df723d6d7612b5651c8522704dafb2e、Linux x86_64、Codex CLI 0.179.0 与独立安装的 Teams 客户端。保留根目录 LICENSE 和 NOTICE。上游 nightly 文件名会被复用，下载前对照所选提交与发布记录。用发布文件的 SHA-256 核验，当前基线为 08d7aac26747fdc14022ade870cf7e530a6343ab92a040f39a4294b27a0cd5af。二进制、工作材料和认证信息均置于仓库外。
+验证基线为上游 be10a1b79df723d6d7612b5651c8522704dafb2e、Linux x86_64、Codex CLI 0.179.0 和独立安装的 Teams 客户端。保留根目录 LICENSE、NOTICE。上游 nightly 会复用文件名，核对所选提交与发布文件，该基线的 SHA-256 为 08d7aac26747fdc14022ade870cf7e530a6343ab92a040f39a4294b27a0cd5af。
 
-在运维目录创建 runtime.env，设置 SYMPHONY_DIR 为该目录的绝对路径、CODEX_BIN 为包含 codex 和配套可执行程序的目录。将核验后的可执行文件置于 assets/symphony-nightly-linux_x86_64。运维目录内的 state 仅允许运维账号访问，两个子目录 state/de-001、state/de-002 分别由容器用户 1000 持有，权限 0700。不要复制已登录的卷。
+运行目录位于仓库外，以下示例使用 /opt/symphony-teams。创建权限 0600 的 runtime.env，设置 SYMPHONY_DIR 为运行目录、CODEX_BIN 为包含 codex 和配套程序的目录、TEAMS_PROJECT 为项目标识、TEAMS_SOURCE 为只读源码快照绝对路径。仅挂载已审核且允许模型读取的源代码。新建空目录导出快照，将下列命令中的 SRC 指向 Teams 源码仓库。
 
-首次部署先构建镜像。对每个服务用同一 Compose 卷单独运行安装容器，执行官方 installer 的 --non-interactive --service-manager node --root /home/node/teams。在同一容器内按官方 CLI 注册或登录专属账号，密码通过 --password-env 传入，完成资料确认并核实设备绑定。停止安装实例后启动常驻服务。已有安装切勿再次注册。
+```sh
+set -euo pipefail
+REV=$(git -C "$SRC" rev-parse HEAD)
+mkdir "$TEAMS_SOURCE"
+git -C "$SRC" archive "$REV" -- business framework engineering console observability operations docs README.md | tar -x -C "$TEAMS_SOURCE"
+printf '%s\n' "$REV" > "$TEAMS_SOURCE/REVISION"
+```
+
+将核验过的可执行文件放入 assets/symphony-nightly-linux_x86_64。state 仅允许运维账号访问。创建 state/de-001、state/de-002 和 exchange，分别由容器用户 1000 持有，权限 0700。主机上的其他用户不得拥有这些目录的访问权限。不要共用登录卷、复制授权文件或将运行数据放到 Git 仓库。
+
+首次安装先构建镜像。对每个服务用相同挂载单独运行安装容器，执行 Teams 官方 installer 的 --non-interactive --service-manager node --root /home/node/teams。通过 CLI 为两位员工分别注册或登录并核对设备。将 Compose 中的 ACCOUNT 改为各自的用户名。已有安装无需重新注册。
 
 ```sh
 cd teams
-docker compose --env-file /opt/symphony-teams/runtime.env up -d --build
-docker compose --env-file /opt/symphony-teams/runtime.env ps
+d=/opt/symphony-teams
+docker compose --env-file "$d/runtime.env" up -d --build
+install -m700 login-employees "$d/login-employees"
+"$d/login-employees"
+docker compose --env-file "$d/runtime.env" ps
 docker exec symphony-de-001 bash /bridge/health.sh
 docker exec symphony-de-002 bash /bridge/health.sh
+python3 report.py "$d"
 ```
 
-健康检查覆盖 Symphony、本地适配器及预期 Teams 用户名。Codex 登录独立检查，认证目录 /run/codex 是内存卷，重建和重启后需要重新登录。在无人值守部署前配置专用推理账号和预算，避免共享个人凭据。首次登录可使用官方无头设备流程。
+在受信任的交互终端使用登录脚本，按官方页面提示完成两次 ChatGPT 设备授权。各自的 CODEX_HOME 为独立持久卷内的 /home/node/codex-private，目录权限 0700。Codex 管理续期。授权失效时暂停接单并在 Docker 健康状态与日志中告警，再次运行登录脚本。Teams 拒绝权限后会保留 permission-blocked 标记，运维核对权限和未决请求后再解除。未配置外部消息通知。
 
-```sh
-docker exec -it -e CODEX_HOME=/run/codex symphony-de-001 /opt/codex/codex login --device-auth
-docker exec -it -e CODEX_HOME=/run/codex symphony-de-002 /opt/codex/codex login --device-auth
-```
+## 验证与恢复
 
-## 指定任务及交付
+运行 `python3 -m unittest test_bridge test_worker` 和 `node --check runner.mjs`。发布前验证中文输入、读取范围、两种身份及自动申请验收。重启后查看两轮 POLL_OK、登录状态、作业回执和重试队列。Docker 的 unless-stopped 策略负责异常重启。monitor.sh 检查调度进程、适配器和轮询心跳。主动停机使用 docker compose stop 并保留数据。
 
-将一个通用节点指派给正式员工。准备 UTF-8 材料文件，最多 40000 字节。确认两个调用均通过认证。每次只投一组，出现部分分发时检查两端 jobs 目录，不要重新创建业务任务。
+jobs 下按任务、节点、轮次和版本生成唯一目录。写操作先保存意图，服务端确认后保存回执。缺少回执时按原操作标识查询，确认未提交才以相同内容重试。已交付的作业不会再次执行。遇到 paused、缺失材料或指派变更时检查对应 Teams 节点与本地回执，勿删除执行记录强制重发。不要将业务内容或认证信息附在公开 Issue 里。
 
-```sh
-python3 dispatch.py "$PROJECT" "$TASK" "$NODE" "$EVIDENCE_FILE"
-docker exec symphony-de-001 curl -fsS http://127.0.0.1:4080/api/v1/state
-docker exec symphony-de-002 curl -fsS http://127.0.0.1:4080/api/v1/state
-```
-
-用分发返回的 JOB 定位两边的 jobs/$JOB/answer.json。核对 model、effort、status、时间、用量和完整答复。审核后只对正式稿计算 answer 字符串的 UTF-8 SHA-256，不包含额外换行。以下命令会实际提交成果和完成申请，留给任务负责人验收。
-
-```sh
-docker exec symphony-de-001 python3 /bridge/deliver.py "$JOB" "$APPROVED_SHA256"
-```
-
-未返回双份 committed 回执时核对已提交操作，勿替换操作 ID 盲目重发。任务版本发生变化须人工核实。出现 claimed 但无 answer.json 时先核对原进程、失败证据和 Teams 状态；禁止直接清理执行标记。需要停止时用 docker compose stop，保留各自数据卷。每次升级执行 python3 -m unittest test_bridge、node --check runner.mjs，并在隔离任务上验证中文输入、只读约束、两种身份和停止条件。
+report.py 只在主机本地汇总两边的模型耗时、用量和重试次数。人工作业使用初次观察时的任务更新时间与首次成果时间估算经过时长，并记录节点状态和轮次变化。该估算包含等待时间，不能直接作为人工工时或质量分数。质量请按同一验收标准独立评审。

@@ -8,8 +8,7 @@ x-worker: &worker
   cpus: 2
   mem_limit: 4g
   pids_limit: 400
-  tmpfs:
-    - /run/codex:uid=1000,gid=1000,mode=0700,size=192m
+  stop_grace_period: 30s
   healthcheck:
     test: ["CMD", "bash", "/bridge/health.sh"]
     interval: 60s
@@ -26,11 +25,15 @@ services:
     container_name: symphony-de-001
     hostname: symphony-de-001
     environment:
+      CODEX_HOME: /home/node/codex-private
       EMPLOYEE: de-001
       ROLE: live
+      TEAMS_PROJECT: ${TEAMS_PROJECT:?}
       ACCOUNT: dev-codex-gpt63astra-medium-01
     networks: [live]
     volumes:
+      - ${TEAMS_SOURCE:?}:/source:ro
+      - ${SYMPHONY_DIR:?}/exchange:/exchange
       - ${SYMPHONY_DIR:?}/state/de-001:/home/node
       - ${SYMPHONY_DIR:?}/assets/symphony-nightly-linux_x86_64:/usr/local/bin/symphony:ro
       - ${CODEX_BIN:?}:/opt/codex:ro
@@ -39,11 +42,14 @@ services:
     container_name: symphony-de-002
     hostname: symphony-de-002
     environment:
+      CODEX_HOME: /home/node/codex-private
       EMPLOYEE: de-002
       ROLE: shadow
       ACCOUNT: shadow-codex-gpt63astra-medium-01
     networks: [shadow]
     volumes:
+      - ${TEAMS_SOURCE:?}:/source:ro
+      - ${SYMPHONY_DIR:?}/exchange:/exchange:ro
       - ${SYMPHONY_DIR:?}/state/de-002:/home/node
       - ${SYMPHONY_DIR:?}/assets/symphony-nightly-linux_x86_64:/usr/local/bin/symphony:ro
       - ${CODEX_BIN:?}:/opt/codex:ro

@@ -1,0 +1,12 @@
+#!/bin/bash
+set -euo pipefail
+for id in de-001 de-002; do
+    echo "Codex — $id"
+    container="symphony-$id"
+    cmd=(docker exec -it -e CODEX_HOME=/home/node/codex-private "$container" /opt/codex/codex)
+    if docker exec "$container" test -e /home/node/auth-blocked || ! "${cmd[@]}" login status; then
+        "${cmd[@]}" login --device-auth
+        "${cmd[@]}" login status
+        docker exec "$container" rm -f /home/node/auth-blocked
+    fi
+done

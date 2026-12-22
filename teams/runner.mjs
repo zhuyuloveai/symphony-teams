@@ -18,6 +18,10 @@ const save = (key, value) => {
   fs.renameSync(temp, target);
 };
 fs.mkdirSync(path.join(dir, "claimed"));
+const first = path.join(dir, "first-start");
+if (!fs.existsSync(first)) save("first-start", startedAt);
+const remaining = 3600000 - (Date.now() - fs.statSync(first).mtimeMs);
+if (remaining <= 0) throw Error("Job expired");
 save("attempt.json", { startedAt, employee: process.env.EMPLOYEE });
 try {
   execFileSync("/usr/bin/python3", ["/bridge/bridge.py", "begin"], {
@@ -60,7 +64,31 @@ const input = createInterface({ input: process.stdin });
 input.on("line", (line) => {
   const req = JSON.parse(line);
   if (req.method === "thread/start") {
-    req.params.dynamicTools = [];
+    req.params.dynamicTools = [
+      {
+        type: "function",
+        name: "search_source",
+        description:
+          "在只读 Teams 仓库中搜索一个路径片段、符号或文字，返回路径和匹配行。",
+        inputSchema: {
+          type: "object",
+          properties: { query: { type: "string" } },
+          required: ["query"],
+          additionalProperties: false,
+        },
+      },
+      {
+        type: "function",
+        name: "read_source",
+        description: "读取 Teams 源码相对路径从指定行开始的 100 行。",
+        inputSchema: {
+          type: "object",
+          properties: { path: { type: "string" }, start: { type: "integer" } },
+          required: ["path", "start"],
+          additionalProperties: false,
+        },
+      },
+    ];
     req.params.model = model;
     req.params.ephemeral = true;
   }
@@ -74,6 +102,7 @@ input.on("line", (line) => {
       instruction,
       snapshot.title,
       snapshot.goal,
+      snapshot.scopeText,
       snapshot.criteria,
       snapshot.evidence,
     ].join("\n\n");
@@ -82,10 +111,37 @@ input.on("line", (line) => {
 });
 input.on("close", () => proc.stdin.end());
 let final, usage, actual, turnId;
+let calls = 0,
+  reads = 0;
+
 const out = createInterface({ input: proc.stdout });
 out.on("line", (line) => {
   const msg = JSON.parse(line);
   const p = msg.params;
+  if (msg.method === "item/tool/call") {
+    let text,
+      success = false;
+    try {
+      if (++calls > 40) throw Error("tool limit");
+      text = execFileSync("/usr/bin/python3", ["/bridge/repo.py"], {
+        input: JSON.stringify({ tool: p.tool, arguments: p.arguments }),
+        encoding: "utf8",
+        timeout: 15000,
+        stdio: ["pipe", "pipe", "pipe"],
+      });
+      success = true;
+      if (text.trim()) reads++;
+    } catch {
+      text = "读取失败，检查路径、行号和工具调用次数。";
+    }
+    proc.stdin.write(
+      JSON.stringify({
+        id: msg.id,
+        result: { success, contentItems: [{ type: "inputText", text }] },
+      }) + "\n",
+    );
+    return;
+  }
   if (msg.result?.thread?.id) actual = msg.result.model;
   if (msg.error && !turnId)
     save("failed.json", {
@@ -102,6 +158,14 @@ out.on("line", (line) => {
   )
     final = p.item.text;
   if (msg.method === "turn/completed") {
+    if (
+      /unauthorized|authentication failed|refresh.token|not logged in|invalid.auth|\b401\b/i.test(
+        p.turn.error?.message ?? "",
+      )
+    )
+      fs.writeFileSync(path.join(process.env.HOME, "auth-blocked"), startedAt, {
+        mode: 0o600,
+      });
     const ok =
       p.turn.status === "completed" &&
       final?.trim() &&
@@ -114,6 +178,8 @@ out.on("line", (line) => {
       finishedAt: new Date().toISOString(),
       turnId,
       usage,
+      reads,
+      calls,
       status: p.turn.status,
       answer: ok ? final : undefined,
       error: p.turn.error?.message,
@@ -121,9 +187,14 @@ out.on("line", (line) => {
   }
   process.stdout.write(line + "\n");
 });
-const deadline = setTimeout(() => proc.kill("SIGKILL"), 600000);
+const deadline = setTimeout(() => proc.kill("SIGKILL"), remaining);
 proc.on("exit", (code) => {
   clearTimeout(deadline);
+  if (
+    !fs.existsSync(path.join(dir, "answer.json")) &&
+    !fs.existsSync(path.join(dir, "failed.json"))
+  )
+    save("failed.json", { startedAt, status: "interrupted" });
   input.close();
   process.exitCode = code ?? 1;
   process.stdin.unref();

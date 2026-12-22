@@ -6,3 +6,8 @@
 !health.sh
 !deliver.py
 !instruction.md
+
+!worker.py
+!repo.py
+!dispatch.py
+!monitor.sh

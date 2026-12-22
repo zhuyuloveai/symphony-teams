@@ -21,7 +21,7 @@ codex:
   turn_sandbox_policy:
     type: readOnly
     networkAccess: false
-  turn_timeout_ms: 300000
-  stall_timeout_ms: 360000
+  turn_timeout_ms: 3600000
+  stall_timeout_ms: 600000
 ---
 Complete the attached Teams assignment {{ issue.identifier }}.
